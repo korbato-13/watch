@@ -3,60 +3,107 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Watch sync</title>
+<title>Watch control</title>
 <style>
-:root{color-scheme:light;--bg:#eef2f4;--ink:#14222b;--btn:#1d4ed8;--on:#fff}
-@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0c1419;--ink:#e3f4f8;--btn:#7ddcf0;--on:#06222a}}
-body{margin:0;padding:24px;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;text-align:center}
-#clock{margin:14vh 0 32px;font:600 clamp(48px,18vw,96px)/1 ui-monospace,monospace;font-variant-numeric:tabular-nums}
-button{width:100%;max-width:360px;padding:18px;border:0;border-radius:12px;background:var(--btn);color:var(--on);font:600 20px system-ui,sans-serif}
-button:disabled{opacity:.5}
-pre{white-space:pre-wrap;word-break:break-all;text-align:left;max-width:360px;margin:24px auto;font-size:13px}
+:root{color-scheme:light;--bg:#eef2f4;--ink:#14222b;--btn:#1d4ed8;--on:#fff;--soft:#d5dee3}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0c1419;--ink:#e3f4f8;--btn:#7ddcf0;--on:#06222a;--soft:#21323c}}
+body{margin:0 auto;max-width:420px;padding:20px;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;text-align:center}
+#time{margin:28px 0;font:600 clamp(48px,17vw,76px)/1 ui-monospace,monospace}
+.row{display:flex;gap:8px;margin:8px 0}
+button{flex:1;padding:16px 4px;border:0;border-radius:10px;background:var(--soft);color:var(--ink);font:600 17px system-ui,sans-serif}
+.main{background:var(--btn);color:var(--on)}
+label{display:block;margin:18px 0}
 </style>
 </head>
 <body>
-<div id="clock">--:--:--</div>
-<button id="sync">Sync time to watch</button>
-<pre id="log" aria-live="polite"></pre>
+<div class="row"><button id="connect" class="main">Connect watch</button><button id="sync">Sync clock</button></div>
+<div id="time">00:00:00</div>
+<div class="row" id="modes"><button data-m="0">Stopwatch</button><button data-m="15">15 min</button><button data-m="30">30 min</button></div>
+<div class="row" id="modes2"><button data-m="45">45 min</button><button data-m="180">180 min</button></div>
+<div class="row"><button id="go" class="main">Start</button><button id="reset">Reset</button></div>
+<label><input type="checkbox" id="mirror"> Show elapsed time on the watch</label>
+<p id="status" aria-live="polite">Not connected</p>
 <script>
 const $ = id => document.getElementById(id);
-const log = t => $('log').textContent += t + '\n';
-const hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join(' ');
-let device;
+const say = t => $('status').textContent = t;
+let device, tx, mins = 0, saved = 0, began = 0, lock;
 
-setInterval(() => $('clock').textContent = new Date().toTimeString().slice(0, 8), 250);
+const elapsed = () => saved + (began ? Date.now() - began : 0);
+const fail = e => say('Failed: ' + e.message);
 
-$('sync').onclick = async () => {
-  if (!navigator.bluetooth) return log('Open this page in Chrome on Android, over https.');
-  $('sync').disabled = true;
-  try {
-    device = device || await navigator.bluetooth.requestDevice({
-      filters: [{ namePrefix: 'TLW08' }],
-      optionalServices: [0x55ff]
-    });
-    log('Connecting…');
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(0x55ff);
-    const tx = await service.getCharacteristic(0x33f1);
-    const rx = await service.getCharacteristic(0x33f2);
-    rx.oncharacteristicvaluechanged = e =>
-      log('Watch replied: ' + hex(new Uint8Array(e.target.value.buffer)));
-    await rx.startNotifications();
-
-    const d = new Date(), y = d.getFullYear();
-    const packet = new Uint8Array([0xa3, y >> 8, y & 255, d.getMonth() + 1,
-      d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]);
-    await tx.writeValueWithResponse(packet);
-    log('Time sent: ' + hex(packet));
-    await new Promise(r => setTimeout(r, 1500));
-    device.gatt.disconnect();
-    log('Done. Check the watch.');
-  } catch (err) {
-    log('Failed: ' + err.message + '\nClose nRF Connect and FlagFit, then try again.');
-    if (device && device.gatt.connected) device.gatt.disconnect();
+async function connect() {
+  if (!device) {
+    device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'TLW08' }], optionalServices: [0x55ff] });
+    device.addEventListener('gattserverdisconnected', () => { tx = null; say('Disconnected'); });
   }
-  $('sync').disabled = false;
+  const server = await device.gatt.connect();
+  tx = await (await server.getPrimaryService(0x55ff)).getCharacteristic(0x33f1);
+  say('Connected');
+}
+
+// Sets the watch clock to the given date and time
+async function setClock(d) {
+  if (!tx) await connect();
+  const y = d.getFullYear();
+  await tx.writeValueWithResponse(new Uint8Array([0xa3, y >> 8, y & 255, d.getMonth() + 1,
+    d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]));
+}
+
+// Makes the watch clock read the elapsed time (00:00 at the start)
+function mirror() {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  return setClock(new Date(d.getTime() + elapsed()));
+}
+
+function draw() {
+  let ms = mins ? Math.max(0, mins * 60000 - elapsed()) : elapsed();
+  const s = mins ? Math.ceil(ms / 1000) : Math.floor(ms / 1000);
+  $('time').textContent = [s / 3600, s / 60 % 60, s % 60].map(n => String(Math.floor(n)).padStart(2, '0')).join(':');
+  if (mins && began && ms === 0) {
+    stop();
+    say('Time is up');
+    navigator.vibrate?.([800, 300, 800, 300, 800]);
+  }
+}
+
+function stop() {
+  saved = elapsed();
+  began = 0;
+  $('go').textContent = 'Start';
+  lock?.release();
+}
+
+function reset() {
+  stop();
+  saved = 0;
+  draw();
+  if ($('mirror').checked) setClock(new Date()).catch(fail);
+}
+
+$('go').onclick = async () => {
+  if (began) return stop();
+  if (mins && saved >= mins * 60000) saved = 0;
+  try {
+    if ($('mirror').checked) await mirror();
+  } catch (e) { return fail(e); }
+  began = Date.now();
+  $('go').textContent = 'Pause';
+  lock = await navigator.wakeLock?.request('screen').catch(() => null);
 };
+$('reset').onclick = reset;
+document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => {
+  mins = +b.dataset.m;
+  reset();
+  say(mins ? mins + ' minute timer' : 'Stopwatch');
+});
+$('mirror').onchange = e => (e.target.checked ? mirror() : setClock(new Date())).catch(fail);
+$('connect').onclick = () => connect().catch(fail);
+$('sync').onclick = () => {
+  $('mirror').checked = false;
+  setClock(new Date()).then(() => say('Clock synced')).catch(fail);
+};
+setInterval(draw, 200);
 </script>
 </body>
 </html>
