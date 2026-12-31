@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watch sync</title>
+<style>
+:root{color-scheme:light;--bg:#eef2f4;--ink:#14222b;--btn:#1d4ed8;--on:#fff}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0c1419;--ink:#e3f4f8;--btn:#7ddcf0;--on:#06222a}}
+body{margin:0;padding:24px;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;text-align:center}
+#clock{margin:14vh 0 32px;font:600 clamp(48px,18vw,96px)/1 ui-monospace,monospace;font-variant-numeric:tabular-nums}
+button{width:100%;max-width:360px;padding:18px;border:0;border-radius:12px;background:var(--btn);color:var(--on);font:600 20px system-ui,sans-serif}
+button:disabled{opacity:.5}
+pre{white-space:pre-wrap;word-break:break-all;text-align:left;max-width:360px;margin:24px auto;font-size:13px}
+</style>
+</head>
+<body>
+<div id="clock">--:--:--</div>
+<button id="sync">Sync time to watch</button>
+<pre id="log" aria-live="polite"></pre>
+<script>
+const $ = id => document.getElementById(id);
+const log = t => $('log').textContent += t + '\n';
+const hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join(' ');
+let device;
+
+setInterval(() => $('clock').textContent = new Date().toTimeString().slice(0, 8), 250);
+
+$('sync').onclick = async () => {
+  if (!navigator.bluetooth) return log('Open this page in Chrome on Android, over https.');
+  $('sync').disabled = true;
+  try {
+    device = device || await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'TLW08' }],
+      optionalServices: [0x55ff]
+    });
+    log('Connecting…');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(0x55ff);
+    const tx = await service.getCharacteristic(0x33f1);
+    const rx = await service.getCharacteristic(0x33f2);
+    rx.oncharacteristicvaluechanged = e =>
+      log('Watch replied: ' + hex(new Uint8Array(e.target.value.buffer)));
+    await rx.startNotifications();
+
+    const d = new Date(), y = d.getFullYear();
+    const packet = new Uint8Array([0xa3, y >> 8, y & 255, d.getMonth() + 1,
+      d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]);
+    await tx.writeValueWithResponse(packet);
+    log('Time sent: ' + hex(packet));
+    await new Promise(r => setTimeout(r, 1500));
+    device.gatt.disconnect();
+    log('Done. Check the watch.');
+  } catch (err) {
+    log('Failed: ' + err.message + '\nClose nRF Connect and FlagFit, then try again.');
+    if (device && device.gatt.connected) device.gatt.disconnect();
+  }
+  $('sync').disabled = false;
+};
+</script>
+</body>
+</html>
