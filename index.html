@@ -21,7 +21,7 @@ label{display:block;margin:18px 0}
 <div class="row" id="modes"><button data-m="0">Stopwatch</button><button data-m="15">15 min</button><button data-m="30">30 min</button></div>
 <div class="row" id="modes2"><button data-m="45">45 min</button><button data-m="180">180 min</button></div>
 <div class="row"><button id="go" class="main">Start</button><button id="reset">Reset</button></div>
-<label><input type="checkbox" id="mirror"> Show elapsed time on the watch</label>
+<label><input type="checkbox" id="mirror"> Show timer on the watch</label>
 <p id="status" aria-live="polite">Not connected</p>
 <script>
 const $ = id => document.getElementById(id);
@@ -49,12 +49,23 @@ async function setClock(d) {
     d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]));
 }
 
-// Makes the watch clock read the elapsed time (00:00 at the start)
-function mirror() {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  return setClock(new Date(d.getTime() + elapsed()));
+// Makes the watch clock read the minutes left (timer) or passed (stopwatch)
+const watchMinutes = () => mins
+  ? Math.ceil(Math.max(0, mins * 60000 - elapsed()) / 60000)
+  : Math.floor(elapsed() / 60000);
+let shown = -1, sentAt = 0, busy = false;
+async function mirror() {
+  if (busy) return;
+  busy = true;
+  const m = watchMinutes(), d = new Date();
+  d.setHours(0, m, 0, 0);
+  try { await setClock(d); shown = m; sentAt = Date.now(); }
+  finally { busy = false; }
 }
+// Resend on every change, and every 20 s so a paused value does not drift
+setInterval(() => {
+  if ($('mirror').checked && (watchMinutes() !== shown || Date.now() - sentAt > 20000)) mirror().catch(fail);
+}, 1000);
 
 function draw() {
   let ms = mins ? Math.max(0, mins * 60000 - elapsed()) : elapsed();
@@ -78,7 +89,7 @@ function reset() {
   stop();
   saved = 0;
   draw();
-  if ($('mirror').checked) setClock(new Date()).catch(fail);
+  if ($('mirror').checked) mirror().catch(fail);
 }
 
 $('go').onclick = async () => {
